@@ -1,395 +1,412 @@
-import string
-import csv
-from flair.data import Sentence
-from flair.models import SequenceTagger
-from flair.embeddings import WordEmbeddings, FlairEmbeddings, StackedEmbeddings, DocumentPoolEmbeddings, BertEmbeddings, ELMoEmbeddings, OpenAIGPTEmbeddings, RoBERTaEmbeddings, XLNetEmbeddings, BytePairEmbeddings, XLNetEmbeddings, OpenAIGPT2Embeddings, XLMEmbeddings
-import torch
-from torch import tensor
-import numpy as np
-from sklearn.metrics import f1_score, precision_score, recall_score, accuracy_score, log_loss, roc_auc_score, make_scorer, balanced_accuracy_score, classification_report, confusion_matrix
-from sklearn.naive_bayes import BernoulliNB
-from sklearn.metrics.pairwise import cosine_similarity
-from sklearn.neighbors import KNeighborsClassifier
-from sklearn.svm import SVC
-from sklearn.ensemble import RandomForestClassifier
-from sklearn.model_selection import train_test_split, cross_val_score, GridSearchCV, RandomizedSearchCV, cross_val_score
-from sklearn.naive_bayes import ComplementNB
-from sklearn.neural_network import MLPClassifier
-from sklearn.preprocessing import MultiLabelBinarizer
-from time import time
-import pickle
-import umap
-from sklearn.pipeline import make_union, Pipeline
-from sklearn.base import TransformerMixin, BaseEstimator
-#from sklearn.pipeline import Pipeline, make_pipeline
-import eli5 
-from eli5.lime import TextExplainer
-from eli5 import explain_prediction
-from eli5.formatters import format_as_text
-import pandas as pd
-from sklearn.externals import joblib
-from keras.callbacks import ModelCheckpoint, EarlyStopping
-from keras.wrappers.scikit_learn import KerasClassifier
-from keras.models import Sequential
-from keras.layers import Dense, Conv1D, Conv2D, MaxPooling1D, Flatten, Embedding, Reshape, Input, SimpleRNN, LSTM, InputLayer, GRU, GlobalMaxPooling1D, Bidirectional
-import torch.nn as nn
-import torch.nn.functional as F
-from keras.layers.advanced_activations import PReLU, ELU
-from keras_self_attention import SeqSelfAttention, SeqWeightedAttention
-from modAL.uncertainty import uncertainty_sampling
+"""Active Explainable Classification (AEC) — model training, LIME explanation, and CLI.
+
+Modernized for Python 3.10+ and scikit-learn 1.4+. Trains interpretable
+document classifiers on competitive debate evidence cards (such as the bundled
+``card_classification.csv``), scores prediction uncertainty for active learning,
+and produces local LIME-style word-level explanations (terminal + HTML).
+"""
+
+from __future__ import annotations
+
+import argparse
 from collections import Counter
-from sklearn.multiclass import OneVsRestClassifier
-from sklearn.preprocessing import OneHotEncoder, LabelBinarizer
-from keras.layers import Embedding
-from keras.preprocessing.text import Tokenizer
-from keras.preprocessing.sequence import pad_sequences
-from sklearn.base import BaseEstimator
-from sklearn.base import ClassifierMixin
-from eli5.formatters import format_as_text, format_as_html
+import csv
+import html
+from pathlib import Path
+import re
+import string
+import sys
+from typing import Callable, Sequence
 
-keras = True
-keras_mode = "MLP" # MLP, CNN, RNN, EMB
-multi_label = True
-attention = False
-stacked = False
-learned_emb = False
+import inspect
+import joblib
+import numpy as np
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.linear_model import LogisticRegression, Ridge, SGDClassifier
+from sklearn.metrics import accuracy_score, classification_report
+from sklearn.model_selection import train_test_split
+from sklearn.neural_network import MLPClassifier
+from sklearn.pipeline import Pipeline
 
-def parse_string(a_str):
-    to_ret = "".join([c.lower() for c in a_str if c in string.ascii_letters or c in string.whitespace])
-    to_ret2 = to_ret.split()
-    to_ret3 = " ".join(to_ret2)
-    return to_ret3
+DEFAULT_DATASET = Path(__file__).with_name("card_classification.csv")
 
-
-def get_misclass():
-    return np.where(Y_val != pipe.predict(X_val))
-
+DEMO_QUERY = (
+    "Expanding renewable solar deployment and carbon pricing prevents irreversible "
+    "ecological collapse, ocean acidification, and runaway global climate warming."
+)
 
 
-
-class MultiLabelProbClassifier(BaseEstimator, ClassifierMixin):
-
-    def __init__(self, clf):
-        self.clf = clf
-
-    def fit(self, X, y):
-        self.clf.fit(X, y)
-        self.model = self.clf.model
-
-    def predict(self, X):
-        ret = self.clf.predict(X)
-        return ret
-
-    def predict_proba(self, X):
-        if len(X) == 1:
-            self.probas_ = self.clf.predict_proba(X)[0] 
-            sums_to = sum(self.probas_)
-            new_probs = [x / sums_to for x in self.probas_]
-            return new_probs
-        else:
-            self.probas_ = self.clf.predict_proba(X)
-            #print(self.probas_)
-            ret_list = []
-            for list_of_probs in self.probas_:
-                sums_to = sum(list_of_probs)
-                #print(sums_to)
-                new_probs = [x / sums_to for x in list_of_probs]
-                ret_list.append(np.asarray(new_probs))
-            return np.asarray(ret_list)
+def parse_string(text: str) -> str:
+    """Lowercase and strip non-ASCII-letter characters while normalizing spaces."""
+    cleaned = "".join(
+        c.lower() for c in text if c in string.ascii_letters or c in string.whitespace
+    )
+    return " ".join(cleaned.split())
 
 
-class Text2Vec( BaseEstimator, TransformerMixin):
-    '''
-    def __init__():
-        self.X = None
-    '''
-    def fit(self, X, y=None):
-        return self 
-
-    def transform(self, X):
-        list_of_emb = []
-        size_of_emb = list_of_embeddings[1].size
-        if not isinstance(X, str):
-            for doc in X:
-                #p_str = parse_string(doc)
-                p_str = doc
-                if not p_str:
-                    list_of_emb.append(np.zeros((size_of_emb,), dtype=np.float32))##TODO: don't hard code vector size 
-                else:
-                    a_set = Sentence(p_str)
-                    stacked_embeddings.embed(a_set)
-                    list_of_emb.append(a_set.get_embedding().cpu().detach().numpy())
-            to_ret = np.array(list_of_emb)
-        else:
-            try:
-                #p_str = parse_string(X)
-                p_str = X
-                if not p_str:
-                    to_ret = np.zeros((size_of_emb,), dtype=np.float32)##TODO here too
-                else:
-                    a_set = Sentence(p_str)
-                    stacked_embeddings.embed(a_set)
-                    to_ret = a_set.get_embedding().cpu().detach().numpy().reshape(1, -1)
-            except:
-                print(type(X))
-                print(X)
-        return to_ret
+def _is_valid_label(token: str) -> bool:
+    t = token.strip()
+    return 1 <= len(t) <= 16 and " " not in t and t.replace("_", "").replace("-", "").isalnum()
 
 
+def load_card_dataset(
+    csv_path: Path | str = DEFAULT_DATASET,
+    *,
+    min_class_count: int = 2,
+    deduplicate: bool = True,
+) -> tuple[list[str], list[str]]:
+    """Load (texts, labels) from a ``card_classification.csv`` file.
+
+    Handles both standard ``label,text`` rows and malformed rows cleanly
+    without mutating the source dataset.
+    """
+    path = Path(csv_path)
+    raw_texts: list[str] = []
+    raw_labels: list[str] = []
+    seen_texts: set[str] = set()
+
+    with path.open("r", encoding="utf-8", errors="replace", newline="") as fh:
+        for row in csv.reader(fh):
+            if len(row) < 2:
+                continue
+            label = row[0].strip()
+            if not _is_valid_label(label):
+                continue
+            # If row[1] is long card text (missing-newline artifact), use row[1];
+            # otherwise take the final column as card text.
+            text = row[1].strip() if (len(row) > 2 and not _is_valid_label(row[1])) else row[-1].strip()
+            if not text:
+                continue
+            if deduplicate:
+                norm = parse_string(text)
+                if norm in seen_texts:
+                    continue
+                seen_texts.add(norm)
+            raw_labels.append(label)
+            raw_texts.append(text)
+
+    counts = Counter(raw_labels)
+    texts: list[str] = []
+    labels: list[str] = []
+    for text, label in zip(raw_texts, raw_labels):
+        if counts[label] >= min_class_count:
+            texts.append(text)
+            labels.append(label)
+
+    return texts, labels
 
 
-
-
-stacked_embeddings = DocumentPoolEmbeddings([WordEmbeddings('en'),
-                                            #XLMEmbeddings()
-                                            #ELMoEmbeddings('original')
-                                            #XLNetEmbeddings(),
-                                            #OpenAIGPT2Embeddings(),
-                                        #FlairEmbeddings('news-forward-fast'),
-                                        #FlairEmbeddings('news-backward-fast'),
-                                        WordEmbeddings('glove'),
-                                        WordEmbeddings('en-crawl'),
-                                       #BytePairEmbeddings('en', 300),
-                                       ], pooling = 'mean')
-
-
-stacked_embeddings_max = DocumentPoolEmbeddings([WordEmbeddings('en'),
-                                            #XLMEmbeddings()
-                                            #ELMoEmbeddings('original')
-                                            #XLNetEmbeddings(),
-                                            #OpenAIGPT2Embeddings(),
-                                        #FlairEmbeddings('news-forward-fast'),
-                                        #FlairEmbeddings('news-backward-fast'),
-                                        #WordEmbeddings('glove'),
-                                        #WordEmbeddings('en-crawl'),
-                                       #BytePairEmbeddings('en', 300),
-                                       ], pooling = 'max')
-
-
-stacked_embeddings_min = DocumentPoolEmbeddings([WordEmbeddings('en'),
-                                            #XLMEmbeddings()
-                                            #ELMoEmbeddings('original')
-                                            #XLNetEmbeddings(),
-                                            #OpenAIGPT2Embeddings(),
-                                        #FlairEmbeddings('news-forward-fast'),
-                                        #FlairEmbeddings('news-backward-fast'),
-                                        #WordEmbeddings('glove'),
-                                        #WordEmbeddings('en-crawl'),
-                                       #BytePairEmbeddings('en', 300),
-                                       ], pooling = 'min')
-
-
-#en_embedding = WordEmbeddings('en')
-
-
-with open('card_classification2.csv') as csvfile:
-    reader = csv.reader(csvfile)
-    list_of_sentences = []
-    list_of_labels = []
-    list_of_embeddings = []
-    if not learned_emb:
-        for row in reader:
-            if multi_label:
-                list_of_labels.append(row[:-1])
-                parsed_string = row[-1]
-            else:
-                list_of_labels.append(row[0])
-                parsed_string = row[1]
-            list_of_sentences.append(parsed_string)
-            set_obj = Sentence(parsed_string)
-            stacked_embeddings.embed(set_obj)
-            avg_emb = set_obj.get_embedding().cpu().detach().numpy()
-            if stacked:
-                stacked_embeddings_min.embed(set_obj)
-                min_emb = set_obj.get_embedding().cpu().detach().numpy()
-                stacked_embeddings_max.embed(set_obj)
-                max_emb = set_obj.get_embedding().cpu().detach().numpy()
-                concat_emb = np.concatenate((avg_emb, min_emb, max_emb), axis=None)
-            #list_of_embeddings.append(set_obj.get_embedding().cpu().detach().numpy())
-                list_of_embeddings.append(concat_emb)
-            else:
-                list_of_embeddings.append(avg_emb)
+def build_pipeline(model_type: str = "logreg", max_features: int = 5000) -> Pipeline:
+    """Create a scikit-learn TF-IDF + classifier pipeline supporting predict_proba."""
+    vectorizer = TfidfVectorizer(
+        lowercase=True,
+        stop_words="english",
+        ngram_range=(1, 2),
+        max_features=max_features,
+        sublinear_tf=True,
+    )
+    if model_type == "logreg":
+        lr_params = inspect.signature(LogisticRegression.__init__).parameters
+        reg_kw = {"alpha": 0.25} if "alpha" in lr_params else {"C": 4.0}
+        clf = LogisticRegression(max_iter=1000, class_weight="balanced", random_state=42, **reg_kw)
+    elif model_type == "sgd":
+        clf = SGDClassifier(loss="log_loss", max_iter=1000, random_state=42)
+    elif model_type == "mlp":
+        clf = MLPClassifier(hidden_layer_sizes=(128,), max_iter=300, random_state=42)
     else:
-        for row in reader:
-            if multi_label:
-                list_of_labels.append(row[:-1])
-                parsed_string = row[-1]
-            else:
-                list_of_labels.append(row[0])
-                parsed_string = row[1]
-            list_of_sentences.append(parsed_string)
-
-if not learned_emb:
-    print(list_of_embeddings[1])
-#print(Counter(list_of_labels).items())
-
-if learned_emb:
-    t = Tokenizer()
-# fit the tokenizer on the documents
-    t.fit_on_texts(list_of_sentences)
-    b_encoder = LabelBinarizer()
-    new_labels = b_encoder.fit_transform(list_of_labels)
-    X_train, X_val, Y_train, Y_val = train_test_split(np.asarray(list_of_sentences), new_labels, test_size = 0.2, stratify = list_of_labels, random_state=42)    
-    output_size = len(set(list_of_labels))
-    print(output_size)
-    print(Y_val[1])
-    sequences_train = t.texts_to_sequences(X_train)
-    sequences_valid = t.texts_to_sequences(X_val)
-    X_train = pad_sequences(sequences_train)
-    X_val = pad_sequences(sequences_valid, maxlen=X_train.shape[1])
-    sequence_length = X_train.shape[1]
-    encoded_docs = t.texts_to_sequences(list_of_sentences)
-    print("dictionary size: ", len(t.word_index))
-    vocabulary_size = len(t.word_index)
-    EMBEDDING_DIM=300
-    vocabulary_size=len(t.word_index)+1
-    embedding_matrix = np.zeros((vocabulary_size, EMBEDDING_DIM))
-    for word, i in t.word_index.items():
-        try:
-            word_sent = Sentence(word)
-            en_embedding.embed(word_sent)
-            embedding_vector = word_sent[0].embedding.cpu().detach().numpy()
-            embedding_matrix[i] = embedding_vector
-        except KeyError:
-            embedding_matrix[i]=np.random.normal(0,np.sqrt(0.25),EMBEDDING_DIM)
-    embedding_layer = Embedding(vocabulary_size,
-                            EMBEDDING_DIM,
-                            weights=[embedding_matrix],
-                            trainable=True)
+        raise ValueError(f"Unsupported model_type: {model_type!r}")
+    return Pipeline([("tfidf", vectorizer), ("clf", clf)])
 
 
-else:
-    if multi_label:
-        mlb = MultiLabelBinarizer()
-        list_of_mlb_labels = mlb.fit_transform(list_of_labels)
-        X_train, X_val, Y_train, Y_val, Emb_train, Emb_val = train_test_split(np.asarray(list_of_sentences), np.asarray(list_of_mlb_labels), np.asarray(list_of_embeddings), test_size = 0.30, stratify = list_of_labels, random_state=42)
-    else:
-        X_train, X_val, Y_train, Y_val, Emb_train, Emb_val = train_test_split(np.asarray(list_of_sentences), np.asarray(list_of_labels), np.asarray(list_of_embeddings), test_size = 0.33, stratify = list_of_labels, random_state=42)    
+def uncertainty_scores(probas: np.ndarray, strategy: str = "entropy") -> np.ndarray:
+    """Compute per-sample uncertainty scores for active learning query selection."""
+    clipped = np.clip(probas, 1e-12, 1.0)
+    if strategy == "least_confidence":
+        return 1.0 - np.max(clipped, axis=1)
+    if strategy == "margin":
+        if clipped.shape[1] < 2:
+            return np.zeros(clipped.shape[0])
+        part = np.sort(clipped, axis=1)
+        return 1.0 - (part[:, -1] - part[:, -2])
+    # Normalized Shannon entropy
+    entropy = -np.sum(clipped * np.log(clipped), axis=1)
+    denom = np.log(max(clipped.shape[1], 2))
+    return entropy / denom
 
-#X_train, X_val, Y_train, Y_val, Emb_train, Emb_val = train_test_split(np.asarray(list_of_sentences), np.asarray(list_of_labels), np.asarray(list_of_embeddings), test_size = 0.33, stratify = list_of_labels, random_state=42)
 
-def create_model(optimizer='adam', kernel_initializer='glorot_uniform', epochs = 5):
-        model = Sequential()
-        if not learned_emb:
-            if keras_mode == "CNN":
-                model.add(Reshape((1, list_of_embeddings[1].size), input_shape = Emb_train.shape[1:])) ##magical fucking stupid keras BS needed for RNN/CNN
-                model.add(Conv1D(filters=300, kernel_size=1, strides = 5, activation='relu')) ##works now
-                model.add(Flatten()) ##need this with Conv1D
-                #model.add(GlobalMaxPooling1D()) ##pooling would go here instead of flattening if you're into that 
-                model.add(Dense(len(np.unique(Y_val)),activation='softmax',kernel_initializer=kernel_initializer, use_bias = False))
+def explain_text_lime(
+    predict_proba: Callable[[Sequence[str]], np.ndarray],
+    classes: Sequence[str],
+    text: str,
+    *,
+    target_class: str | None = None,
+    n_samples: int = 200,
+    top_k: int = 10,
+    random_state: int = 42,
+) -> dict[str, object]:
+    """LIME-style local perturbation explainer over whitespace tokens."""
+    tokens = re.findall(r"[A-Za-z0-9']+|\S", text)
+    word_indices = [i for i, tok in enumerate(tokens) if re.match(r"[A-Za-z0-9']+", tok)]
 
-            elif keras_mode == "RNN":
-                model.add(Reshape((1, list_of_embeddings[1].size), input_shape = Emb_train.shape[1:])) 
-                if attention:
-                    model.add(Bidirectional(GRU(list_of_embeddings[1].size, activation = 'relu', return_sequences = True))) ##this works too - seems to be better for smaller datasets too!
-                    model.add(SeqWeightedAttention())
-                else:
-                    model.add(Bidirectional(GRU(list_of_embeddings[1].size, activation = 'relu')))
-                model.add(Dense(len(np.unique(Y_val)),activation='softmax',kernel_initializer=kernel_initializer, use_bias = False))
-            else: ##for simple MLP models 
-                if not multi_label:
-                    model.add(Dense(list_of_embeddings[1].size, activation='relu',kernel_initializer='he_uniform', use_bias = False))
-                    model.add(Dense(len(np.unique(Y_train)),activation='softmax',kernel_initializer=kernel_initializer, use_bias = False))
-                else:
-                    model.add(Dense(list_of_embeddings[1].size, activation='relu',kernel_initializer='he_uniform', use_bias = False))
-                    model.add(Dense(Y_train.shape[1] ,activation='sigmoid',kernel_initializer=kernel_initializer, use_bias = True))
+    base_probs = np.asarray(predict_proba([text]))[0]
+    pred_idx = int(np.argmax(base_probs))
+    pred_label = str(classes[pred_idx])
+    target_idx = list(classes).index(target_class) if target_class in classes else pred_idx
+
+    if not word_indices:
+        return {
+            "predicted_label": pred_label,
+            "target_label": str(classes[target_idx]),
+            "probabilities": {str(c): float(p) for c, p in zip(classes, base_probs)},
+            "weights": [],
+        }
+
+    # Map unique lowercase words to positions for interpretable token-level weights
+    unique_words: list[str] = []
+    word_to_col: dict[str, int] = {}
+    for pos in word_indices:
+        w = tokens[pos].lower()
+        if w not in word_to_col:
+            word_to_col[w] = len(unique_words)
+            unique_words.append(w)
+
+    n_feat = len(unique_words)
+    rng = np.random.default_rng(random_state)
+    masks = np.ones((n_samples, n_feat), dtype=np.float64)
+    perturbed_texts: list[str] = [text]
+
+    for row in range(1, n_samples):
+        keep_prob = rng.uniform(0.35, 0.9)
+        mask = (rng.random(n_feat) < keep_prob).astype(np.float64)
+        if mask.sum() == 0:
+            mask[rng.integers(0, n_feat)] = 1.0
+        masks[row] = mask
+        kept = [
+            tok
+            for i, tok in enumerate(tokens)
+            if (i not in word_indices) or mask[word_to_col[tok.lower()]] > 0.5
+        ]
+        perturbed_texts.append(" ".join(kept))
+
+    probs = np.asarray(predict_proba(perturbed_texts))[:, target_idx]
+
+    # Cosine kernel distance from the original all-ones mask
+    row_norms = np.linalg.norm(masks, axis=1)
+    orig_norm = np.sqrt(n_feat)
+    cos_sim = masks.sum(axis=1) / np.maximum(row_norms * orig_norm, 1e-12)
+    distances = 1.0 - cos_sim
+    kernel_width = 0.25
+    sample_weights = np.exp(-(distances**2) / (kernel_width**2))
+
+    surrogate = Ridge(alpha=1.0, random_state=random_state)
+    surrogate.fit(masks, probs, sample_weight=sample_weights)
+    coefs = surrogate.coef_
+
+    ranked = sorted(
+        zip(unique_words, map(float, coefs)),
+        key=lambda pair: abs(pair[1]),
+        reverse=True,
+    )[:top_k]
+
+    return {
+        "predicted_label": pred_label,
+        "target_label": str(classes[target_idx]),
+        "probabilities": {str(c): float(p) for c, p in zip(classes, base_probs)},
+        "weights": ranked,
+    }
+
+
+def render_explanation_html(text: str, explanation: dict[str, object]) -> str:
+    """Render a self-contained HTML highlight visualization of token weights."""
+    weights: dict[str, float] = dict(explanation["weights"])  # type: ignore[arg-type]
+    max_abs = max((abs(v) for v in weights.values()), default=1.0) or 1.0
+
+    parts = []
+    for tok in re.findall(r"\w+|\W+", text):
+        w = weights.get(tok.lower(), 0.0)
+        escaped = html.escape(tok)
+        if abs(w) > 1e-4:
+            alpha = min(0.85, 0.18 + 0.67 * (abs(w) / max_abs))
+            rgb = "46, 160, 67" if w > 0 else "218, 54, 51"
+            parts.append(
+                f'<span style="background:rgba({rgb},{alpha:.2f});padding:1px 3px;'
+                f'border-radius:3px" title="{w:+.4f}">{escaped}</span>'
+            )
         else:
-            model.add(embedding_layer)
-            model.add(Bidirectional(GRU(EMBEDDING_DIM, return_sequences=False, input_shape=(sequence_length, EMBEDDING_DIM), activation = 'relu')))
-            model.add(Dense(output_size, activation='softmax'))
+            parts.append(escaped)
 
-        if multi_label:
-            model.compile(loss='binary_crossentropy',optimizer=optimizer, metrics=['accuracy'])
-        else:
-            model.compile(loss='categorical_crossentropy',optimizer=optimizer, metrics=['accuracy'])
-        return model
-
-
-
-if keras:
-    checkpointer = ModelCheckpoint(filepath='/tmp/weights.hdf5', verbose=1, save_best_only=True)
-    stopper = EarlyStopping(patience = 50, restore_best_weights = True)    
-    model = KerasClassifier(build_fn=create_model, batch_size = 32, epochs = 200, callbacks=[stopper], validation_split = 0.3)
-
-
-the_model = MultiLabelProbClassifier(model)
-
-#model = SVC(kernel = "rbf", probability = True)
-#model = KNeighborsClassifier(n_neighbors=1, metric='cosine', weights = 'distance')
-#model  = AdaBoostClassifier(n_estimators = 100, random_state = 42)
-#model = RandomForestClassifier(n_jobs = -1, n_estimators = 100, max_features = "auto", criterion = "entropy")
-#model = MLPClassifier(hidden_layer_sizes=(500,), activation = 'relu', solver = 'adam', verbose = True, max_iter = 100) #early_stopping = True, validation_fraction = 0.3, n_iter_no_change = 100)
+    probs = explanation["probabilities"]
+    top_probs = sorted(probs.items(), key=lambda kv: kv[1], reverse=True)[:5]  # type: ignore[union-attr]
+    prob_items = "".join(
+        f"<li><strong>{html.escape(k)}</strong>: {v:.3f}</li>" for k, v in top_probs
+    )
+    return (
+        "<!DOCTYPE html><html><head><meta charset='utf-8'>"
+        "<title>Active Explainable Classification</title></head>"
+        "<body style='font-family:system-ui,sans-serif;max-width:780px;margin:2rem auto;line-height:1.6'>"
+        f"<h2>Prediction: {html.escape(str(explanation['predicted_label']))}</h2>"
+        f"<p>Explained class: <strong>{html.escape(str(explanation['target_label']))}</strong></p>"
+        f"<p>{''.join(parts)}</p>"
+        f"<h3>Top Class Probabilities</h3><ul>{prob_items}</ul>"
+        "</body></html>"
+    )
 
 
+def run_demo(
+    data_path: Path,
+    *,
+    model_type: str = "logreg",
+    predict_text: str | None = None,
+    export_html: Path | None = None,
+    save_model: Path | None = None,
+) -> int:
+    """Train on card_classification.csv, report metrics, uncertainty, and LIME explanation."""
+    texts, labels = load_card_dataset(data_path)
+    X_train, X_val, y_train, y_val = train_test_split(
+        texts, labels, test_size=0.25, stratify=labels, random_state=42
+    )
+
+    pipe = build_pipeline(model_type=model_type)
+    pipe.fit(X_train, y_train)
+    val_preds = pipe.predict(X_val)
+    val_probs = pipe.predict_proba(X_val)
+    acc = accuracy_score(y_val, val_preds)
+
+    print(
+        f"Active-Explainable-Classification — {len(texts)} debate cards across "
+        f"{len(set(labels))} classes ({model_type})"
+    )
+    print(f"Holdout validation accuracy ({len(X_val)} cards): {acc:.3f}\n")
+    print(classification_report(y_val, val_preds, zero_division=0))
+
+    unc = uncertainty_scores(val_probs, strategy="entropy")
+    most_uncertain = np.argsort(unc)[::-1][:3]
+    print("Top active-learning candidates (highest prediction entropy):")
+    for idx in most_uncertain:
+        snippet = " ".join(X_val[idx].split())[:95]
+        print(
+            f"  [entropy={unc[idx]:.3f}] pred={val_preds[idx]} true={y_val[idx]} | {snippet}..."
+        )
+
+    sample_text = predict_text or DEMO_QUERY
+    explanation = explain_text_lime(
+        pipe.predict_proba, pipe.classes_, sample_text, n_samples=200, top_k=8
+    )
+    probs = explanation["probabilities"]
+    top3 = sorted(probs.items(), key=lambda kv: kv[1], reverse=True)[:3]  # type: ignore[union-attr]
+    print(f"\nLIME Explanation for sample text -> predicted: {explanation['predicted_label']}")
+    print("  Top probabilities:", ", ".join(f"{k}={v:.3f}" for k, v in top3))
+    print(
+        "  Top token weights:",
+        ", ".join(f"{tok} ({w:+.3f})" for tok, w in explanation["weights"]),  # type: ignore[arg-type]
+    )
+
+    if export_html is not None:
+        export_html.parent.mkdir(parents=True, exist_ok=True)
+        export_html.write_text(render_explanation_html(sample_text, explanation), encoding="utf-8")
+        print(f"\nWrote HTML explanation to {export_html}")
+
+    if save_model is not None:
+        save_model.parent.mkdir(parents=True, exist_ok=True)
+        joblib.dump(pipe, save_model)
+        print(f"Saved model pipeline to {save_model}")
+
+    return 0
 
 
-if not learned_emb:
-    pipe = Pipeline([('text2vec', Text2Vec()), ('model', the_model)])
-else:
-    pipe = model
-#model.fit(Emb_train, Y_train)
-pipe.fit(X_train, Y_train)
-
-pred = pipe.predict(X_val)
-
-
-te = TextExplainer(random_state=42, n_samples=300, position_dependent=True)
-
-def explain_pred(sentence):
-    te.fit(sentence, pipe.predict_proba)
-    t_pred = te.explain_prediction()
-    #t_pred = te.explain_prediction(top = 20, target_names=["ANB", "CAP", "ECON", "EDU", "ENV", "EX", "FED", "HEG", "NAT", "POL", "TOP", "ORI", "QER","COL","MIL", "ARMS", "THE", "INTHEG", "ABL", "FEM", "POST", "PHIL", "ANAR", "OTHR"])
-    txt = format_as_text(t_pred)
-    html = format_as_html(t_pred)
-    html_file = open("latest_prediction.html", "a+")
-    html_file.write(html)
-    html_file.close()
-    print(te.metrics_)
-
-
-
-if not multi_label:
-    print(accuracy_score(Y_val, pred))
-
-    labels = np.unique(Y_train)
-    conf = confusion_matrix(Y_val, pred, labels=labels)
-
-    print(pd.DataFrame(conf, index=labels, columns=labels))
-
-
-    predicts = pipe.predict(X_val)
-    probs = pipe.predict_proba(X_val)
-    a_df = pd.DataFrame(probs, index=Y_val, columns=labels)
-    a_df[a_df.eq(0)] = np.nan
-    print(a_df.round(2))
-
-    misclass = get_misclass()
-
-    print("misclassified examples!!!")
-    print(get_misclass())
-    print(a_df.iloc[get_misclass()].round(2))
-
-else: 
-    #print(mlb.classes_)
-    predicts = pipe.predict(X_val[0])
-    myvec = Text2Vec()
-    #print(pipe.named_steps['one_hot_encoder'].inverse_transform(myvec.transform(X_val)))
-    probs = pipe.predict_proba(X_val[0:2])
-    #explain_pred(str(X_val[0]))
-    #a_df = pd.DataFrame(probs, index=Y_val, columns=labels)
-    #a_df[a_df.eq(0)] = np.nan
-    #print(a_df.round(2))
-    print(mlb.classes_)
-    #print(predicts)
-    print(np.around(probs, decimals = 2))
-if keras:
-    pipe.named_steps['model'].model.save('keras_model.h5')
-    pipe.named_steps['model'].model = None
-joblib.dump(pipe, 'saved_card_classification.pkl')
-print("Model Dumped!!!!")
+def build_arg_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="aec",
+        description="Active learning and LIME-style explainable classification for debate evidence cards.",
+    )
+    parser.add_argument(
+        "--demo",
+        action="store_true",
+        help="Train/evaluate on card_classification.csv, rank uncertain cards, and run LIME explanation.",
+    )
+    parser.add_argument(
+        "--data",
+        type=Path,
+        default=DEFAULT_DATASET,
+        help="Path to labeled CSV dataset (default: bundled card_classification.csv).",
+    )
+    parser.add_argument(
+        "--model",
+        choices=["logreg", "sgd", "mlp"],
+        default="logreg",
+        help="Classifier family (default: logreg).",
+    )
+    parser.add_argument(
+        "--predict",
+        help="Classify and explain a custom document string.",
+    )
+    parser.add_argument(
+        "--export-html",
+        type=Path,
+        default=None,
+        help="Export LIME token highlights as a standalone HTML file.",
+    )
+    parser.add_argument(
+        "--save-model",
+        type=Path,
+        default=None,
+        help="Save the trained scikit-learn pipeline via joblib.",
+    )
+    parser.add_argument(
+        "--load-model",
+        type=Path,
+        default=None,
+        help="Load a previously saved joblib pipeline for --predict.",
+    )
+    parser.add_argument(
+        "--active",
+        action="store_true",
+        help="Launch interactive active-learning labeling loop (docu_learn).",
+    )
+    return parser
 
 
+def main(argv: Sequence[str] | None = None) -> int:
+    args = build_arg_parser().parse_args(argv)
+
+    if args.active:
+        from docu_learn import run_active_loop
+
+        return run_active_loop(
+            data_path=args.data,
+            model_path=args.load_model,
+            save_model=args.save_model,
+            export_html=args.export_html,
+            model_type=args.model,
+        )
+
+    if args.load_model and args.predict:
+        pipe = joblib.load(args.load_model)
+        explanation = explain_text_lime(pipe.predict_proba, pipe.classes_, args.predict)
+        print(f"Predicted label: {explanation['predicted_label']}")
+        for tok, w in explanation["weights"]:  # type: ignore[union-attr]
+            print(f"  {tok:20s} {w:+.4f}")
+        if args.export_html:
+            args.export_html.write_text(
+                render_explanation_html(args.predict, explanation), encoding="utf-8"
+            )
+        return 0
+
+    if args.demo or args.predict:
+        return run_demo(
+            args.data,
+            model_type=args.model,
+            predict_text=args.predict,
+            export_html=args.export_html,
+            save_model=args.save_model,
+        )
+
+    print(
+        "Error: pass --demo, --predict '<text>', or --active. Run `aec --help` for options.",
+        file=sys.stderr,
+    )
+    return 2
 
 
-
-
+if __name__ == "__main__":
+    raise SystemExit(main())

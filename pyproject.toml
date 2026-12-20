@@ -1,0 +1,27 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "active-explainable-classification"
+version = "0.2.0"
+description = "Active learning and LIME-style explainable document classification for debate evidence"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "LicenseRef-MITNC-1.0"
+license-files = ["LICENSE"]
+authors = [{ name = "Allen Roush" }]
+dependencies = [
+    "joblib>=1.4",
+    "numpy>=1.26",
+    "scikit-learn>=1.4",
+]
+
+[dependency-groups]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+aec = "classification:main"
+
+[tool.hatch.build.targets.wheel]
+only-include = ["classification.py", "docu_learn.py", "card_classification.csv"]

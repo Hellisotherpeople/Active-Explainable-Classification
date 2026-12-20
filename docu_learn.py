@@ -1,163 +1,116 @@
-import glob
-import os
-from bs4 import BeautifulSoup
-import bs4
-import string
-import flair
-from flair.data import Sentence
-from flair.models import SequenceTagger
-from flair.embeddings import WordEmbeddings, FlairEmbeddings, StackedEmbeddings, DocumentPoolEmbeddings, BertEmbeddings, ELMoEmbeddings
-import torch
-# create a StackedEmbedding object that combines glove and forward/backward flair embeddings
-from sklearn.metrics.pairwise import cosine_similarity
-from sklearn.metrics import jaccard_similarity_score
-#import numpy as np
-from docx import Document
-import sys
-import numpy as np
-from itertools import islice
-from collections import deque
+"""Interactive human-in-the-loop active learning CLI for debate cards."""
+
+from __future__ import annotations
+
+import argparse
 import csv
-from random import shuffle
-from sklearn.externals import joblib
-from time import time
-import pickle
-import umap
-from sklearn.pipeline import make_union, Pipeline
-from sklearn.base import TransformerMixin, BaseEstimator
-#from sklearn.pipeline import Pipeline, make_pipeline
-import eli5 
-from eli5.lime import TextExplainer
-from eli5 import explain_prediction
-from eli5.formatters import format_as_text, format_as_html
-import pandas as pd
-from IPython.display import display
-from keras.callbacks import ModelCheckpoint
-from keras.wrappers.scikit_learn import KerasClassifier
-from keras.models import Sequential
-from keras.layers import Dense
-from keras.models import load_model
+from pathlib import Path
+from typing import Sequence
 
-keras = True
-increment = False
+import joblib
 
-stacked_embeddings = DocumentPoolEmbeddings([
-                                        #WordEmbeddings('en'),
-                                        #WordEmbeddings('glove'),
-                                        WordEmbeddings('en-crawl'),#ELMoEmbeddings('original'),
-                                        #BertEmbeddings('bert-base-cased'),
-                                        #FlairEmbeddings('news-forward-fast'),
-                                        #FlairEmbeddings('news-backward-fast'),
-                                        ]) #, mode='max')
-
-def create_model(optimizer='adam', kernel_initializer='glorot_uniform', epochs = 5):
-        model = Sequential()
-        model.add(Dense(list_of_embeddings[1].size, activation='relu',kernel_initializer='he_uniform', use_bias = True))
-        model.add(Dense(11,activation='softmax',kernel_initializer=kernel_initializer, use_bias = True))
-        model.compile(loss='categorical_crossentropy',optimizer=optimizer, metrics=['accuracy'])
-        return model
+from classification import (
+    DEFAULT_DATASET,
+    build_pipeline,
+    explain_text_lime,
+    load_card_dataset,
+    render_explanation_html,
+    uncertainty_scores,
+)
 
 
-def parse_string(a_str):
-    to_ret = "".join([c.lower() for c in a_str if c in string.ascii_letters or c in string.whitespace])
-    to_ret2 = to_ret.split()
-    to_ret3 = " ".join(to_ret2)
-    return to_ret3
+def run_active_loop(
+    *,
+    data_path: Path = DEFAULT_DATASET,
+    model_path: Path | None = None,
+    save_model: Path | None = None,
+    export_html: Path | None = None,
+    model_type: str = "logreg",
+) -> int:
+    """Interactively classify, explain, label, and retrain on new debate documents."""
+    texts, labels = load_card_dataset(data_path)
+    if model_path is not None and model_path.exists():
+        pipe = joblib.load(model_path)
+    else:
+        pipe = build_pipeline(model_type=model_type)
+        pipe.fit(texts, labels)
 
-class Text2Vec( BaseEstimator, TransformerMixin):
-    '''
-    def __init__():
-        self.X = None
-    '''
-    def fit(self, X, y=None):
-        return self 
+    print(f"Loaded {len(texts)} labeled cards across {len(set(labels))} classes.")
+    print("Paste a debate card to classify and explain (type 'stop' or Ctrl-D to exit).")
 
-    def transform(self, X):
-        list_of_emb = []
-        size_of_emb = stacked_embeddings.embedding_length
-        if not isinstance(X, str):
-            for doc in X:
-                p_str = parse_string(doc)
-                if not p_str:
-                    list_of_emb.append(np.zeros((size_of_emb,), dtype=np.float32))##TODO: don't hard code vector size 
-                else:
-                    a_set = Sentence(p_str)
-                    stacked_embeddings.embed(a_set)
-                    list_of_emb.append(a_set.get_embedding().cpu().detach().numpy())
-            to_ret = np.array(list_of_emb)
-        else:
-            try:
-                p_str = parse_string(X)
-                if not p_str:
-                    to_ret = np.zeros((size_of_emb,), dtype=np.float32)##TODO here too
-                else:
-                    a_set = Sentence(p_str)
-                    stacked_embeddings.embed(a_set)
-                    to_ret = a_set.get_embedding().cpu().detach().numpy().reshape(1, -1)
-            except:
-                print(type(X))
-                print(X)
-        return to_ret
-
-
-
-pipe = joblib.load('saved_card_classification.pkl')
-
-if keras:
-    pipe.named_steps['model'].model = load_model('keras_model.h5')
-
-
-te = TextExplainer(random_state=42, n_samples=3000, position_dependent=False)
-
-def explain_pred(sentence):
-    te.fit(sentence, pipe.predict_proba)
-    #txt = format_as_text(te.explain_prediction(target_names=["green", "neutral", "red"]))
-    t_pred = te.explain_prediction(top = 20, target_names=["ANB", "CAP", "ECON", "EDU", "ENV", "EX", "FED", "HEG", "NAT", "POL", "TOP", "ORI", "QER","COL",])
-    txt = format_as_text(t_pred)
-    html = format_as_html(t_pred)
-    html_file = open("latest_prediction.html", "a+")
-    html_file.write(html)
-    html_file.close()
-    print(te.metrics_)
-
-
-def print_misclass():
-    print("misclassified examples!!!")
-    print(np.where(Y_val != pipe.predict(X_val)))
-
-    
-
-with open('card_classification.csv', 'a') as csvfile:
-    spamwriter = csv.writer(csvfile)
-    done = False
-    while not done:
-        to_process = input("Please copy and paste a document to be classified Ctrl-shift-D or ctrl-D to exit")    
-        print("MODEL PREDICTION:")
-        pred = pipe.predict(str(to_process))
-        print(pred)
-        explain_pred(str(to_process))
-        label = input("What is the ground truth label of this? Seperate labels with a space")
-        if label == "":
-            pass
-        elif label == "f":
+    while True:
+        try:
+            doc = input("\nDocument> ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print("\nExiting active learning session.")
             break
-        elif label == "stop":
-            csvfile.close()
-            if keras and increment:
-                pipe.named_steps['model'].model.save('keras_model.h5')
-                pipe.named_steps['model'].model = None
-                joblib.dump(pipe, 'saved_card_classification.pkl')
-                print("Model Dumped!!!!")
-            done = True
-            sys.exit()
-        else:
-            the_labels = label.split()
-            if increment == True:
-                t_model = pipe.named_steps['model']
-                ppset = Sentence(str(to_process))
-                stacked_embeddings.embed(ppset)
-                the_emb = ppset.get_embedding().cpu().detach().numpy().reshape(1, -1)
-                t_model.partial_fit(the_emb, the_labels) ##INCREMENTAL LEARNING MODE ENGAGED
-            the_labels.append(str(to_process))
-            spamwriter.writerow(the_labels)
-            csvfile.flush()
+
+        if not doc or doc.lower() in {"stop", "quit", "exit"}:
+            break
+
+        probs = pipe.predict_proba([doc])
+        unc = float(uncertainty_scores(probs, strategy="entropy")[0])
+        explanation = explain_text_lime(pipe.predict_proba, pipe.classes_, doc, top_k=8)
+        top3 = sorted(
+            explanation["probabilities"].items(),  # type: ignore[union-attr]
+            key=lambda kv: kv[1],
+            reverse=True,
+        )[:3]
+
+        print(f"Predicted: {explanation['predicted_label']} (entropy={unc:.3f})")
+        print("  Top probabilities:", ", ".join(f"{k}={v:.3f}" for k, v in top3))
+        print(
+            "  Top token weights:",
+            ", ".join(f"{tok} ({w:+.3f})" for tok, w in explanation["weights"]),  # type: ignore[arg-type]
+        )
+
+        if export_html is not None:
+            export_html.write_text(render_explanation_html(doc, explanation), encoding="utf-8")
+
+        try:
+            ground_truth = input("Ground-truth label (Enter to skip, 'stop' to exit)> ").strip()
+        except (EOFError, KeyboardInterrupt):
+            break
+
+        if ground_truth.lower() in {"stop", "quit", "exit"}:
+            break
+        if not ground_truth:
+            continue
+
+        label_tag = ground_truth.split()[0].upper()
+        with data_path.open("a", encoding="utf-8", newline="") as fh:
+            csv.writer(fh).writerow([label_tag, doc])
+        texts.append(doc)
+        labels.append(label_tag)
+        pipe.fit(texts, labels)
+        print(f"Appended ({label_tag}) and retrained on {len(texts)} cards.")
+
+    if save_model is not None:
+        save_model.parent.mkdir(parents=True, exist_ok=True)
+        joblib.dump(pipe, save_model)
+        print(f"Saved updated model to {save_model}")
+
+    return 0
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Interactive active-learning loop for explainable document classification."
+    )
+    parser.add_argument("--data", type=Path, default=DEFAULT_DATASET)
+    parser.add_argument("--load-model", type=Path, default=None)
+    parser.add_argument("--save-model", type=Path, default=None)
+    parser.add_argument("--export-html", type=Path, default=None)
+    parser.add_argument("--model", choices=["logreg", "sgd", "mlp"], default="logreg")
+    args = parser.parse_args(argv)
+    return run_active_loop(
+        data_path=args.data,
+        model_path=args.load_model,
+        save_model=args.save_model,
+        export_html=args.export_html,
+        model_type=args.model,
+    )
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
